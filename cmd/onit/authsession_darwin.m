@@ -11,9 +11,8 @@
 // The redirect is onIT's http://localhost listener, which ASWebAuthentication
 // Session cannot match as a callback, so the sheet never completes by itself:
 // the listener receives the code, Go calls onitCloseAuthSession. If the user
-// closes the sheet first, onitAuthSessionCancelled tells Go.
-
-extern void onitAuthSessionCancelled(void);
+// closes the sheet first (say it is stuck), the sign-in moves to the browser
+// rather than dying, so the sheet can never lock anyone out.
 
 @interface OnitAuthAnchor : NSObject <ASWebAuthenticationPresentationContextProviding>
 @end
@@ -39,8 +38,8 @@ int onitOpenInSSOBrowser(const char *raw);
 
 // onitOpenAuthSession starts the session on the main thread; returns 0 if the
 // URL is unusable. If the sheet cannot be shown (no window to attach to — a
-// menu-bar-only moment), the URL goes to the SSO browser instead, so the
-// sign-in still happens. Only the user closing the sheet reports a cancel.
+// menu-bar-only moment) or the user closes it, the URL goes to the SSO
+// browser instead, so the sign-in still happens.
 int onitOpenAuthSession(const char *raw) {
 	NSString *str = [NSString stringWithUTF8String:raw];
 	NSURL *u = [NSURL URLWithString:str];
@@ -60,12 +59,8 @@ int onitOpenAuthSession(const char *raw) {
 			    // that is no longer current ended on purpose
 			    if (err == nil || ws == nil || current != ws) return;
 			    current = nil;
-			    if (err.code == ASWebAuthenticationSessionErrorCodeCanceledLogin) {
-				    onitAuthSessionCancelled();
-			    } else {
-				    NSLog(@"onIT sign-in sheet failed (%@); using the browser", err);
-				    onitOpenInSSOBrowser(str.UTF8String);
-			    }
+			    NSLog(@"onIT sign-in sheet ended (%@); using the browser", err);
+			    onitOpenInSSOBrowser(str.UTF8String);
 		    }];
 		ws = s;
 		s.presentationContextProvider = anchor;

@@ -535,7 +535,7 @@ func main() {
 	// authsession_darwin.m), so it completes without a click. Only if that
 	// fails does "Sign in to Microsoft..." appear in the tray, and that is one
 	// click through the account picker — never a code to type.
-	openURL := func(raw string) error { return openAuth(a, raw, nil) }
+	openURL := func(raw string) error { return openAuth(a, raw) }
 	agent.SetOnSignInRequired(func(reason string) {
 		log.Printf("graph sign-in required (%s); trying a silent sign-in", reason)
 		err := agent.Graph.SilentReauth(openURL)
@@ -554,7 +554,7 @@ func main() {
 			return
 		}
 		w.Show() // the sign-in sheet attaches to a window
-		if err := openAuth(a, bl.AuthURL, bl.Cancel); err != nil {
+		if err := openAuth(a, bl.AuthURL); err != nil {
 			bl.Cancel()
 			log.Printf("graph sign-in: %v", err)
 			return

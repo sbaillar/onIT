@@ -162,7 +162,7 @@ func showGraphSetup(a fyne.App, agent *busylight.Agent, refresh func()) {
 			dialog.ShowError(err, w)
 			return
 		}
-		if err := openAuth(a, bl.AuthURL, bl.Cancel); err != nil {
+		if err := openAuth(a, bl.AuthURL); err != nil {
 			bl.Cancel()
 			dialog.ShowError(err, w)
 			return
