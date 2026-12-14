@@ -3,6 +3,7 @@
 package main
 
 /*
+#cgo CFLAGS: -fobjc-arc
 #cgo LDFLAGS: -framework AppKit -framework AuthenticationServices
 #include <stdlib.h>
 
