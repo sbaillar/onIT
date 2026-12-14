@@ -162,15 +162,19 @@ func showGraphSetup(a fyne.App, agent *busylight.Agent, refresh func()) {
 			dialog.ShowError(err, w)
 			return
 		}
-		u, _ := url.Parse(bl.AuthURL)
-		a.OpenURL(u)
-		body := widget.NewLabel("Finish signing in to Microsoft\nin the browser window that just opened.")
+		if err := openAuth(a, bl.AuthURL, bl.Cancel); err != nil {
+			bl.Cancel()
+			dialog.ShowError(err, w)
+			return
+		}
+		body := widget.NewLabel("Finish signing in to Microsoft\nin the sign-in window that just opened.")
 		d := dialog.NewCustom("Sign in with browser", "Cancel", body, w)
 		d.SetOnClosed(bl.Cancel)
 		d.Show()
 		browserBtn.Disable()
 		go func() {
 			err := agent.Graph.WaitForBrowserLogin(bl)
+			closeAuth()
 			fyne.Do(func() {
 				browserBtn.Enable()
 				d.Hide()

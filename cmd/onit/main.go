@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"image/color"
 	"log"
-	"net/url"
 	"os"
 	"runtime"
 	"slices"
@@ -531,20 +530,17 @@ func main() {
 	// Graph sign-in recovery. Some tenants reject the refresh token daily
 	// (a sign-in frequency policy), which used to mean a device-code sign-in
 	// every morning. Now the app first retries in the browser with
-	// prompt=none: with a work session there (Platform SSO on a managed Mac)
-	// the tab completes and says "signed in" without a click. Only if that
+	// prompt=none: on macOS in an in-app sign-in sheet the Microsoft
+	// Enterprise SSO plug-in answers with the device's credential (see
+	// authsession_darwin.m), so it completes without a click. Only if that
 	// fails does "Sign in to Microsoft..." appear in the tray, and that is one
-	// click through the browser's account picker — never a code to type.
-	openURL := func(raw string) error {
-		u, err := url.Parse(raw)
-		if err != nil {
-			return err
-		}
-		return a.OpenURL(u)
-	}
+	// click through the account picker — never a code to type.
+	openURL := func(raw string) error { return openAuth(a, raw, nil) }
 	agent.SetOnSignInRequired(func(reason string) {
-		log.Printf("graph sign-in required (%s); trying a silent browser sign-in", reason)
-		if err := agent.Graph.SilentReauth(openURL); err != nil {
+		log.Printf("graph sign-in required (%s); trying a silent sign-in", reason)
+		err := agent.Graph.SilentReauth(openURL)
+		closeAuth()
+		if err != nil {
 			log.Printf("silent sign-in failed: %v", err)
 			return
 		}
@@ -557,13 +553,16 @@ func main() {
 			log.Printf("graph sign-in: %v", err)
 			return
 		}
-		if err := openURL(bl.AuthURL); err != nil {
+		w.Show() // the sign-in sheet attaches to a window
+		if err := openAuth(a, bl.AuthURL, bl.Cancel); err != nil {
 			bl.Cancel()
 			log.Printf("graph sign-in: %v", err)
 			return
 		}
 		go func() {
-			if err := agent.Graph.WaitForBrowserLogin(bl); err != nil {
+			err := agent.Graph.WaitForBrowserLogin(bl)
+			closeAuth()
+			if err != nil {
 				log.Printf("graph sign-in: %v", err)
 			}
 		}()
