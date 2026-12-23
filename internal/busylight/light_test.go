@@ -1,6 +1,7 @@
 package busylight
 
 import (
+	"io"
 	"strconv"
 	"strings"
 	"testing"
@@ -220,3 +221,33 @@ func TestRouletteEventFromSerialPath(t *testing.T) {
 		t.Fatal("roulette callback never fired for a serial event")
 	}
 }
+
+// While esptool owns the port nothing may open it, including the deck sync,
+// which writes to the serial transport directly.
+func TestSerialHoldBlocksOpen(t *testing.T) {
+	tr := newSerialTransport(func(string) {})
+	port := &nopPort{}
+	tr.port = port
+	tr.conn.Store(true)
+	tr.hold(true)
+	if !port.closed || tr.connected() {
+		t.Error("hold left the port open")
+	}
+	if tr.sendLine("DECKSIG") {
+		t.Error("sendLine while held = true, want false")
+	}
+	if !tr.nextScan.IsZero() {
+		t.Error("sendLine while held went looking for a port")
+	}
+	tr.hold(false)
+	tr.port = &nopPort{}
+	if !tr.sendLine("DECKSIG") {
+		t.Error("sendLine after release = false, want true")
+	}
+}
+
+type nopPort struct{ closed bool }
+
+func (p *nopPort) Read([]byte) (int, error)    { return 0, io.EOF }
+func (p *nopPort) Write(b []byte) (int, error) { return len(b), nil }
+func (p *nopPort) Close() error                { p.closed = true; return nil }

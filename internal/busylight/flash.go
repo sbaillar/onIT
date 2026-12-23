@@ -1,6 +1,7 @@
 package busylight
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -13,6 +14,10 @@ import (
 
 	"onit/internal/firmware"
 )
+
+// flashTimeout bounds esptool, which normally takes well under a minute. Hung
+// (port wedged, board unplugged) it would otherwise suspend the light forever.
+const flashTimeout = 5 * time.Minute
 
 // portBoard returns the board type implied by the port's USB IDs: native
 // ESP32-S3 USB is the 1.75" AMOLED. "" when the port is unknown. This is the
@@ -105,24 +110,31 @@ func (a *Agent) FlashFirmware(esptool string, force bool) error {
 	a.light.Send("flashing")
 	time.Sleep(400 * time.Millisecond) // let it render before we drop the port
 
-	// From here the port is esptool's. The flag blocks every write through
-	// Light.sendLine — including the background clock push and deck sync,
-	// which the VERSION above can itself have started — so nothing reopens
-	// the port underneath a device mid-erase. Set after the warning screen,
-	// which still has to reach the device.
+	// From here the port is esptool's. The hold stops anything reopening it
+	// underneath a device mid-erase — including the background clock push and
+	// deck sync, which the VERSION above can itself have started. Set after
+	// the warning screen, which still has to reach the device.
 	a.light.flashing.Store(true)
-	a.light.Close()        // release the port for esptool
+	a.light.serial.hold(true) // release the port for esptool
+	defer a.light.serial.hold(false)
+	a.light.Close()        // and drop BLE; the board is about to reboot
 	a.light.ClearVersion() // the answer must come from the new firmware
 	log.Printf("Flashing %s %s (%d bytes) to %s", board, fwVer, len(image), port)
-	cmd := exec.Command(esptool,
+	ctx, cancel := context.WithTimeout(context.Background(), flashTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, esptool,
 		"--chip", "esp32s3", "--port", port, "--baud", "460800",
 		"write-flash", "0x0", tmp.Name())
 	// esptool (PyInstaller-frozen) calls os.getcwd() at startup and crashes
 	// with FileNotFoundError if it inherits a working directory that has
 	// since been deleted — pin it to one that always exists.
 	cmd.Dir = os.TempDir()
+	cmd.WaitDelay = 5 * time.Second // its unpacked child may outlive the kill
 	out, err := cmd.CombinedOutput()
 	log.Printf("esptool output:\n%s", out)
+	if ctx.Err() != nil {
+		return fmt.Errorf("esptool gave up after %v; replug the device and flash again", flashTimeout)
+	}
 	if err != nil {
 		tail := string(out)
 		if len(tail) > 400 {

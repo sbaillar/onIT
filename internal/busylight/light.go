@@ -3,6 +3,7 @@ package busylight
 import (
 	"bufio"
 	"encoding/base64"
+	"io"
 	"log"
 	"strconv"
 	"strings"
@@ -10,7 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"go.bug.st/serial"
 	"go.bug.st/serial/enumerator"
 )
 
@@ -300,11 +300,9 @@ func logLine(dir, line string) {
 }
 
 // sendLine tries each transport in policy order until one accepts the line.
-// Refuses outright while a flash is running: esptool owns the serial port
-// then, and a write here would reopen it underneath a device mid-erase. The
-// callers that predate this check it themselves; the background clock push
-// and deck sync fire off a VERSION banner, which FlashFirmware itself
-// provokes, so the guard belongs at the one place they all pass through.
+// Refuses outright while a flash is running, over either link. (The serial
+// port itself is guarded by serialTransport.hold, which also covers the deck
+// sync's direct writes.)
 func (l *Light) sendLine(line string) bool {
 	if l.flashing.Load() {
 		return false
@@ -377,7 +375,8 @@ func (l *Light) Close() {
 // never confused with a BLE-connected one (FlashFirmware senses from here).
 type serialTransport struct {
 	mu       sync.Mutex
-	port     serial.Port
+	port     io.ReadWriteCloser
+	held     bool   // esptool owns the port; don't open it (see hold)
 	portName string // last successfully opened port; survives close
 	nextScan time.Time
 	conn     atomic.Bool
@@ -394,6 +393,9 @@ func newSerialTransport(onEvent func(line string)) *serialTransport {
 
 // ensureLocked opens the port and starts a reader goroutine. Caller holds mu.
 func (t *serialTransport) ensureLocked() bool {
+	if t.held {
+		return false
+	}
 	if t.port != nil {
 		return true
 	}
@@ -405,7 +407,7 @@ func (t *serialTransport) ensureLocked() bool {
 		t.nextScan = time.Now().Add(scanBackoff)
 		return false
 	}
-	port, err := serial.Open(name, &serial.Mode{BaudRate: baud})
+	port, err := openSerial(name)
 	if err != nil {
 		log.Printf("open %s failed: %v", name, err)
 		t.nextScan = time.Now().Add(scanBackoff)
@@ -413,6 +415,15 @@ func (t *serialTransport) ensureLocked() bool {
 	}
 	time.Sleep(500 * time.Millisecond) // board may reset on open
 	t.port = port
+	// End any line an earlier session left half-sent, or the device would
+	// glue the next one onto it.
+	if !t.writeLocked("") {
+		t.nextScan = time.Now().Add(scanBackoff)
+		return false
+	}
+	// This may be a different board, and a banner kept from the last one
+	// would also stop the VERSION retries below before this one answers.
+	t.clearBanner()
 	t.portName = name
 	t.conn.Store(true)
 	log.Printf("Serial connected: %s", name)
@@ -424,7 +435,7 @@ func (t *serialTransport) ensureLocked() bool {
 			t.mu.Lock()
 			open := t.port == port
 			if open {
-				port.Write([]byte("VERSION\n"))
+				open = t.writeLocked("VERSION")
 			}
 			t.mu.Unlock()
 			if !open {
@@ -441,7 +452,7 @@ func (t *serialTransport) ensureLocked() bool {
 
 // reader watches device output (VERSION banners, TOUCH events) until the
 // port dies.
-func (t *serialTransport) reader(port serial.Port) {
+func (t *serialTransport) reader(port io.ReadWriteCloser) {
 	sc := bufio.NewScanner(port)
 	for sc.Scan() {
 		t.handleLine(strings.TrimSpace(sc.Text()))
@@ -481,13 +492,43 @@ func (t *serialTransport) clearBanner() {
 }
 
 // drop closes port if it is still the active one.
-func (t *serialTransport) drop(port serial.Port) {
+func (t *serialTransport) drop(port io.ReadWriteCloser) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.port == port {
+		t.closeLocked()
+	}
+}
+
+// closeLocked closes the port if open. Caller holds mu.
+func (t *serialTransport) closeLocked() {
+	if t.port != nil {
 		t.port.Close()
 		t.port = nil
 		t.conn.Store(false)
+	}
+}
+
+// writeLocked writes one line to the open port, closing the port if that
+// fails so the next send starts from a fresh one. Caller holds mu.
+func (t *serialTransport) writeLocked(line string) bool {
+	if err := t.writePaced([]byte(line + "\n")); err != nil {
+		log.Printf("serial write failed, closing port: %v", err)
+		t.closeLocked()
+		return false
+	}
+	return true
+}
+
+// hold closes the port and keeps it closed until hold(false), so esptool can
+// have it. Done under mu, so a write already queued behind the lock can't
+// reopen the port underneath a device mid-erase.
+func (t *serialTransport) hold(on bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.held = on
+	if on {
+		t.closeLocked()
 	}
 }
 
@@ -512,13 +553,7 @@ func (t *serialTransport) sendLine(line string) bool {
 				time.Since(started).Round(time.Millisecond), line)
 		}
 	}(time.Now())
-	if err := t.writePaced([]byte(line + "\n")); err != nil {
-		t.port.Close()
-		t.port = nil
-		t.conn.Store(false)
-		return false
-	}
-	return true
+	return t.writeLocked(line)
 }
 
 // writePaced writes in bursts with a pause between them. "115200" is a
@@ -563,9 +598,5 @@ func (t *serialTransport) lastPortName() string {
 func (t *serialTransport) close() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.port != nil {
-		t.port.Close()
-		t.port = nil
-		t.conn.Store(false)
-	}
+	t.closeLocked()
 }
