@@ -842,7 +842,7 @@ func main() {
 				return
 			}
 			host, _ := os.Hostname()
-			cmd := fmt.Sprintf("onitctl -forward http://%s:8125 -token %s",
+			cmd := fmt.Sprintf("onitctl -forward https://%s:8125 -token %s",
 				host, remoteSrv.Token())
 			cmdEntry := widget.NewEntry() // selectable, so the token can be copied
 			cmdEntry.SetText(cmd)
