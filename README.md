@@ -147,14 +147,16 @@ presence to the one with the light:
 
    ```
    onitctl -login                                             # browser sign-in, once
-   onitctl -forward http://<light-machine>:8125 -token <tok>  # keep running
+   onitctl -forward https://<light-machine>:8125 -token <tok> # keep running
    ```
 
 The light machine shows the relayed presence within seconds and falls back
 to its own sources if the pushes stop. Pass `-client`/`-tenant` to
-`onitctl -login` if you use your own app registration. The relay is plain
-HTTP carrying a one-word state; the token gates writes — use it on
-networks you trust.
+`onitctl -login` if you use your own app registration. The relay runs
+over TLS 1.3, and both ends prove they hold the token, so there is no
+certificate to set up. Run the same onIT version (3.3.0 or later) on both
+machines. To change the token, turn the setting off, delete
+`~/.onit_remote_token` on the light machine, and turn it back on.
 
 ## Windows
 
@@ -188,6 +190,21 @@ make firmware   # compile sketch, refresh the image embedded in the app
 make pkg        # dist/onIT-<version>-macos-arm64.pkg (app + onitctl + esptool)
 make windows    # dist/onitctl.exe
 ```
+
+### Releasing
+
+The updater only installs artifacts signed with the onIT release key, so
+every release needs the `.sig` files as well as the downloads:
+
+```bash
+make pkg windows-gui sign   # writes dist/onIT-<version>-*.sig
+gh release create v<version> dist/onIT-<version>-*
+```
+
+The private key is `~/.config/onit/release.key` (or `$ONIT_RELEASE_KEY`); its
+public half is compiled into the app. Keep a backup somewhere safe: without
+the key, installed copies refuse every later update and must be reinstalled
+by hand.
 
 ### Signing (macOS)
 

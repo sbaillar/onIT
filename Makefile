@@ -31,7 +31,7 @@ FQBN_AMOLED := esp32:esp32:esp32s3:FlashSize=16M,PartitionScheme=custom,PSRAM=op
 SKETCH_AMOLED := firmware/busylight_round_amoled
 MINGW   := x86_64-w64-mingw32-gcc
 
-.PHONY: build test app pkg windows windows-gui firmware widget clean
+.PHONY: sign build test app pkg windows windows-gui firmware widget clean
 
 # macOS widget: WidgetKit only speaks Swift, so the extension is the one
 # non-Go corner of the app. Built with bare swiftc — no Xcode project.
@@ -177,6 +177,11 @@ windows-gui: $(ESPTOOL_WIN) windows
 		cp ../$(ESPTOOL_WIN) esptool.exe && \
 		zip -q onIT-$(VERSION)-windows-amd64.zip onIT.exe esptool.exe onitctl.exe && \
 		rm esptool.exe
+
+# sign the release artifacts; the in-app updater refuses unsigned ones
+sign:
+	go run ./cmd/onitsign $(DIST)/$(APP)-$(VERSION)-macos-arm64.pkg \
+		$(DIST)/$(APP)-$(VERSION)-windows-amd64.zip
 
 clean:
 	rm -rf $(DIST)

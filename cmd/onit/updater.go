@@ -15,6 +15,8 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/dialog"
+
+	"onit/internal/release"
 )
 
 // appVersion is stamped by the Makefile (-X main.appVersion=$(VERSION)).
@@ -30,7 +32,7 @@ const (
 	verboseKey = "verboseLogging"
 )
 
-type release struct {
+type releaseInfo struct {
 	TagName    string `json:"tag_name"`
 	Draft      bool   `json:"draft"`
 	Prerelease bool   `json:"prerelease"`
@@ -56,13 +58,13 @@ func getJSON(url string, v any) error {
 // order, so the beta pick compares versions rather than trusting position.
 func latestTag(beta bool) (string, error) {
 	if !beta {
-		var r release
+		var r releaseInfo
 		if err := getJSON(releaseAPI, &r); err != nil {
 			return "", err
 		}
 		return r.TagName, nil
 	}
-	var list []release
+	var list []releaseInfo
 	if err := getJSON(releaseListAPI, &list); err != nil {
 		return "", err
 	}
@@ -88,8 +90,42 @@ func assetFor(ver string) string {
 	return fmt.Sprintf("onIT-%s-macos-arm64.pkg", ver)
 }
 
+// releaseBase is where release assets live. Overridable in tests.
+var releaseBase = "https://github.com/sbaillar/onIT/releases/download"
+
+// download fetches a release artifact and its signature into a fresh private
+// directory and returns the artifact's path only if the signature holds.
 func download(tag, name string) (string, error) {
-	url := fmt.Sprintf("https://github.com/sbaillar/onIT/releases/download/%s/%s", tag, name)
+	dir, err := os.MkdirTemp("", "onit-update-")
+	if err != nil {
+		return "", err
+	}
+	path, err := downloadVerified(dir, tag, name)
+	if err != nil {
+		os.RemoveAll(dir)
+		return "", err
+	}
+	return path, nil
+}
+
+func downloadVerified(dir, tag, name string) (string, error) {
+	path, err := fetchAsset(dir, tag, name)
+	if err != nil {
+		return "", err
+	}
+	sigPath, err := fetchAsset(dir, tag, name+release.SigSuffix)
+	if err != nil {
+		return "", fmt.Errorf("update has no signature: %w", err)
+	}
+	sig, err := os.ReadFile(sigPath)
+	if err != nil {
+		return "", err
+	}
+	return path, release.Verify(path, string(sig))
+}
+
+func fetchAsset(dir, tag, name string) (string, error) {
+	url := fmt.Sprintf("%s/%s/%s", releaseBase, tag, name)
 	client := http.Client{Timeout: 15 * time.Minute} // ~70MB
 	resp, err := client.Get(url)
 	if err != nil {
@@ -99,7 +135,7 @@ func download(tag, name string) (string, error) {
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("download %s: %s", name, resp.Status)
 	}
-	path := filepath.Join(os.TempDir(), name)
+	path := filepath.Join(dir, name)
 	f, err := os.Create(path)
 	if err != nil {
 		return "", err
@@ -108,7 +144,7 @@ func download(tag, name string) (string, error) {
 	if _, err := io.Copy(f, resp.Body); err != nil {
 		return "", err
 	}
-	return path, nil
+	return path, f.Close()
 }
 
 // openInstaller hands the downloaded artifact to the OS: macOS opens the
