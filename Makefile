@@ -73,8 +73,36 @@ test:
 # keeping the embedded blob (and git) to the ~1.4MB of real content.
 TRUNC := python3 -c "import sys;p=sys.argv[1];d=open(p,'rb').read().rstrip(b'\xff');open(p,'wb').write(d)"
 
-firmware:
-	arduino-cli compile --fqbn $(FQBN_AMOLED) --export-binaries $(SKETCH_AMOLED)
+# The firmware toolchain lives in build/, not ~/Documents/Arduino: iCloud
+# evicts files there and arduino-cli can't read them back. Versions are pinned
+# so a rebuild produces the firmware that was tested.
+ARDUINO_USER := $(CURDIR)/build/arduino
+ARDUINO_LIBS := $(ARDUINO_USER)/.libs-installed
+FW_LIBS := "GFX Library for Arduino@1.6.7" "Adafruit GFX Library@1.12.6" \
+	"Adafruit BusIO@1.17.4" "NimBLE-Arduino@2.5.0" "SensorLib@0.4.1" "XPowersLib@0.3.3"
+# Arduino only ships ctags for Intel Macs, so build the same version natively
+CTAGS_DIR := $(CURDIR)/build/tools/ctags
+CTAGS_REV := abc8fca7499f44c725122881cd380a88c37abe0e # 5.8-arduino11
+
+$(ARDUINO_LIBS): Makefile
+	mkdir -p $(ARDUINO_USER)
+	ARDUINO_DIRECTORIES_USER=$(ARDUINO_USER) arduino-cli lib install --no-deps $(FW_LIBS)
+	touch $@
+
+# __unused__ is ctags' own macro and collides with the macOS SDK headers
+$(CTAGS_DIR)/ctags:
+	rm -rf $(CTAGS_DIR)
+	git clone -q https://github.com/arduino/ctags $(CTAGS_DIR)
+	cd $(CTAGS_DIR) && git -c advice.detachedHead=false checkout -q $(CTAGS_REV)
+	cd $(CTAGS_DIR) && perl -pi -e 's/__unused__/CTAGS_UNUSED/g' *.c *.h
+	cd $(CTAGS_DIR) && ./configure CFLAGS="-O2 -w -Wno-implicit-function-declaration \
+		-Wno-implicit-int -Wno-int-conversion" >/dev/null && $(MAKE) ctags >/dev/null
+
+firmware: $(ARDUINO_LIBS) $(CTAGS_DIR)/ctags
+	ARDUINO_DIRECTORIES_USER=$(ARDUINO_USER) arduino-cli compile \
+		--fqbn $(FQBN_AMOLED) --export-binaries \
+		--build-property "tools.ctags.path=$(CTAGS_DIR)" \
+		--build-property "tools.ctags.cmd.path=$(CTAGS_DIR)/ctags" $(SKETCH_AMOLED)
 	cp $(SKETCH_AMOLED)/build/esp32.esp32.esp32s3/busylight_round_amoled.ino.merged.bin \
 		internal/firmware/firmware_amoled.bin
 	$(TRUNC) internal/firmware/firmware_amoled.bin
