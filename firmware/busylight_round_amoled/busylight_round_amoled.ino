@@ -93,7 +93,7 @@
  * waveshare.com/wiki/ESP32-S3-Touch-AMOLED-1.75 for your revision.
  */
 
-#define FW_VERSION "1.11.1"   // extracted by `make firmware`, embedded in onIT
+#define FW_VERSION "1.12.0"   // extracted by `make firmware`, embedded in onIT
 #define BOARD_TAG  "amoled175"
 
 #include <Arduino_GFX_Library.h>
@@ -214,10 +214,22 @@ uint16_t customBg = C_YELLOW, customFg = C_BLACK;
 uint16_t emojiBuf[120 * 120];
 bool emojiValid = false;
 String lineBuf;
+// longest real line is DECKIMG:<slot>:<last>: + 38400 base64 chars; anything
+// longer is noise, and buffering it would eat the heap
+#define LINE_MAX_LEN 38500
+bool lineOverrun = false;                   // discarding up to the next newline
 
 // ---- BLE shared state (written from NimBLE task, consumed in loop)
 NimBLECharacteristic *evtChr = nullptr;
-volatile int bleConns = 0;
+// Every link, trusted or not. Only an authenticated (bonded) peer counts as a
+// host: a stranger in range can always connect, but must not be able to hold
+// off the USB watchdog, blank the light by leaving, or receive events.
+#define BLE_PEERS 9                         // NimBLE's own maximum
+#define BLE_AUTH_MS       15000             // to encrypt a bonded link
+#define BLE_AUTH_PAIR_MS 120000             // ...or to type a passkey
+struct BlePeer { bool used, authed; uint16_t handle; unsigned long since; };
+BlePeer blePeers[BLE_PEERS] = {};           // guarded by bleMux
+volatile int bleConns = 0;                  // authenticated peers only
 volatile bool bleDropped = false;           // a disconnect happened
 unsigned long pairableUntil = PAIR_WINDOW_MS;
 volatile uint32_t pendingPasskey = 0;       // != 0 -> draw the passkey screen once
@@ -913,7 +925,14 @@ void emitEvent(const char *s) {
   Serial.print("\n");
   if (evtChr && bleConns > 0) {
     evtChr->setValue((const uint8_t *)s, strlen(s));
-    evtChr->notify();
+    uint16_t to[BLE_PEERS];
+    int n = 0;
+    portENTER_CRITICAL(&bleMux);
+    for (const BlePeer &p : blePeers)
+      if (p.used && p.authed) to[n++] = p.handle;
+    portEXIT_CRITICAL(&bleMux);
+    for (int i = 0; i < n; i++)              // notify() alone reaches every link
+      evtChr->notify((const uint8_t *)s, strlen(s), to[i]);
   }
 }
 
@@ -1055,19 +1074,35 @@ class ServerCB : public NimBLEServerCallbacks {
   void onConnect(NimBLEServer *pServer, NimBLEConnInfo &connInfo) override {
     lastConnHandle = connInfo.getConnHandle();
     portENTER_CRITICAL(&bleMux);
-    bleConns++;
+    for (BlePeer &p : blePeers)
+      if (!p.used) { p = {true, false, lastConnHandle, millis()}; break; }
     portEXIT_CRITICAL(&bleMux);
   }
 
   void onDisconnect(NimBLEServer *pServer, NimBLEConnInfo &connInfo, int reason) override {
+    bool wasHost = false, othersPairing = false;
     portENTER_CRITICAL(&bleMux);
-    if (bleConns > 0) bleConns--;
-    emojiRxCount = 0;               // discard partial image, never tear
-    emojiRxReady = false;
+    for (BlePeer &p : blePeers) {
+      if (!p.used) continue;
+      if (p.handle == connInfo.getConnHandle()) {
+        wasHost = p.authed;
+        p.used = false;
+      } else if (!p.authed) {
+        othersPairing = true;
+      }
+    }
+    if (wasHost) {
+      bleConns--;
+      emojiRxCount = 0;             // discard partial image, never tear
+      emojiRxReady = false;
+    }
     portEXIT_CRITICAL(&bleMux);
-    pendingPasskey = 0;            // a cancelled/abandoned pairing drops its passkey,
-    shownPasskey = 0;              // including one loop() has not drawn yet
-    bleDropped = true;              // loop shows OFF/STALE
+    if (!wasHost && !othersPairing && (pendingPasskey || shownPasskey)) {
+      pendingPasskey = 0;          // a cancelled/abandoned pairing drops its passkey,
+      shownPasskey = 0;            // including one loop() has not drawn yet
+      pairingDone = true;          // and loop restores the screen under it
+    }
+    if (wasHost) bleDropped = true; // loop shows OFF/STALE
   }
 
   // DisplayOnly: we render the passkey, the host types it
@@ -1085,8 +1120,17 @@ class ServerCB : public NimBLEServerCallbacks {
   }
 
   void onAuthenticationComplete(NimBLEConnInfo &connInfo) override {
-    if (!connInfo.isEncrypted())
+    if (!connInfo.isEncrypted()) {
       NimBLEDevice::getServer()->disconnect(connInfo.getConnHandle());
+    } else if (connInfo.isAuthenticated()) {
+      portENTER_CRITICAL(&bleMux);
+      for (BlePeer &p : blePeers)
+        if (p.used && !p.authed && p.handle == connInfo.getConnHandle()) {
+          p.authed = true;
+          bleConns++;
+        }
+      portEXIT_CRITICAL(&bleMux);
+    }
     pendingPasskey = 0;
     shownPasskey = 0;               // passkey no longer needed
     pairingDone = true;             // loop redraws the current state
@@ -1140,6 +1184,23 @@ class EmojiCB : public NimBLECharacteristicCallbacks {
     portEXIT_CRITICAL(&bleMux);
   }
 };
+
+// drop links that never authenticate: while one is up the device doesn't
+// advertise, so an idle stranger would lock the real host out
+void dropStrangers() {
+  bool pairing = pairingMode || shownPasskey || !elapsed(pairableUntil);
+  unsigned long limit = pairing ? BLE_AUTH_PAIR_MS : BLE_AUTH_MS;
+  uint16_t drop = BLE_HS_CONN_HANDLE_NONE;
+  portENTER_CRITICAL(&bleMux);
+  for (BlePeer &p : blePeers)
+    if (p.used && !p.authed && millis() - p.since > limit) {
+      drop = p.handle;
+      p.since = millis();                    // asked; don't ask again every pass
+      break;
+    }
+  portEXIT_CRITICAL(&bleMux);
+  if (drop != BLE_HS_CONN_HANDLE_NONE) NimBLEDevice::getServer()->disconnect(drop);
+}
 
 ServerCB serverCB;
 CmdCB cmdCB;
@@ -1314,8 +1375,17 @@ void loop() {
   // serial in
   while (Serial.available()) {
     char c = Serial.read();
-    if (c == '\n') { handleLine(lineBuf); lineBuf = ""; }
-    else if (c != '\r') lineBuf += c;
+    if (c == '\n') {
+      if (!lineOverrun) handleLine(lineBuf);
+      lineBuf = "";
+      lineOverrun = false;
+    } else if (lineOverrun || c == '\r') {
+      continue;
+    } else if (lineBuf.length() >= LINE_MAX_LEN) {
+      lineOverrun = true;
+    } else {
+      lineBuf += c;
+    }
   }
 
   // BLE commands, queued by the NimBLE task
@@ -1378,6 +1448,7 @@ void loop() {
   }
   if (pairingMode && elapsed(pairingModeUntil)) exitPairing();   // 2-minute timeout
 
+  dropStrangers();
   touchPoll();
   bootButtonPoll();
   powerKeyPoll();

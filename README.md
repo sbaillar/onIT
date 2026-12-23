@@ -180,9 +180,8 @@ for firmware work, macOS for the GUI/pkg targets.
 
 ```bash
 # one-time firmware toolchain setup
-arduino-cli core install esp32:esp32
-arduino-cli lib install "GFX Library for Arduino" "Adafruit GFX Library" \
-  "NimBLE-Arduino" "SensorLib" "XPowersLib"   # last three for the 1.75" AMOLED sketch
+# (make firmware fetches its own pinned libraries into build/)
+arduino-cli core install esp32:esp32@3.3.10
 
 make test       # go vet + unit tests
 make build      # dist/onIT (GUI) + dist/onitctl (headless CLI)
