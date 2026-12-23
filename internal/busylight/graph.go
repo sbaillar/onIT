@@ -19,6 +19,10 @@ var (
 	graphBase = "https://graph.microsoft.com"
 )
 
+// httpClient bounds every request: http.DefaultClient has no timeout, so a
+// connection left half-open by sleep or a network change hung presence.
+var httpClient = &http.Client{Timeout: 15 * time.Second}
+
 const graphScope = "offline_access https://graph.microsoft.com/Presence.Read"
 
 // DefaultClientID is the built-in public client used when no custom
@@ -42,7 +46,8 @@ func graphTokenFile() string {
 
 // Graph polls Microsoft Graph for the signed-in user's Teams presence.
 type Graph struct {
-	mu         sync.Mutex
+	refresh    sync.Mutex // one token refresh at a time; taken before mu
+	mu         sync.Mutex // never held across a request: the heartbeat needs it
 	creds      graphCreds
 	access     string
 	expiry     time.Time
@@ -174,7 +179,7 @@ func StartDeviceLogin(clientID, tenant string) (*DeviceCode, error) {
 	if tenant == "" {
 		tenant = "organizations"
 	}
-	resp, err := http.PostForm(loginBase+"/"+tenant+"/oauth2/v2.0/devicecode", url.Values{
+	resp, err := httpClient.PostForm(loginBase+"/"+tenant+"/oauth2/v2.0/devicecode", url.Values{
 		"client_id": {clientID},
 		"scope":     {graphScope},
 	})
@@ -209,7 +214,7 @@ func (g *Graph) WaitForLogin(dc *DeviceCode) error {
 		if dc.cancelled.Load() {
 			return errors.New("sign-in cancelled")
 		}
-		resp, err := http.PostForm(loginBase+"/"+dc.tenant+"/oauth2/v2.0/token", url.Values{
+		resp, err := httpClient.PostForm(loginBase+"/"+dc.tenant+"/oauth2/v2.0/token", url.Values{
 			"grant_type":  {"urn:ietf:params:oauth:grant-type:device_code"},
 			"client_id":   {dc.clientID},
 			"device_code": {dc.DeviceCode},
@@ -250,18 +255,21 @@ func (g *Graph) WaitForLogin(dc *DeviceCode) error {
 
 // token returns a valid access token, refreshing if needed.
 func (g *Graph) token() (string, error) {
+	g.refresh.Lock()
+	defer g.refresh.Unlock()
 	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.access != "" && time.Until(g.expiry) > 2*time.Minute {
-		return g.access, nil
+	creds, access, expiry := g.creds, g.access, g.expiry
+	g.mu.Unlock()
+	if access != "" && time.Until(expiry) > 2*time.Minute {
+		return access, nil
 	}
-	if g.creds.RefreshToken == "" {
+	if creds.RefreshToken == "" {
 		return "", errors.New("not signed in")
 	}
-	resp, err := http.PostForm(loginBase+"/"+g.creds.Tenant+"/oauth2/v2.0/token", url.Values{
+	resp, err := httpClient.PostForm(loginBase+"/"+creds.Tenant+"/oauth2/v2.0/token", url.Values{
 		"grant_type":    {"refresh_token"},
-		"client_id":     {g.creds.ClientID},
-		"refresh_token": {g.creds.RefreshToken},
+		"client_id":     {creds.ClientID},
+		"refresh_token": {creds.RefreshToken},
 		"scope":         {graphScope},
 	})
 	if err != nil {
@@ -276,6 +284,14 @@ func (g *Graph) token() (string, error) {
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&tr); err != nil {
 		return "", err
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.creds != creds { // signed out or back in meanwhile: this answer is stale
+		if g.access != "" {
+			return g.access, nil
+		}
+		return "", errNotSignedIn
 	}
 	if tr.Error != "" {
 		switch tr.Error {
@@ -321,7 +337,7 @@ func (g *Graph) fetchPresence() (string, error) {
 	}
 	req, _ := http.NewRequest("GET", graphBase+"/v1.0/me/presence", nil)
 	req.Header.Set("Authorization", "Bearer "+tok)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return "", err
 	}

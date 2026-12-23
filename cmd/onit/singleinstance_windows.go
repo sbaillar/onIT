@@ -24,13 +24,14 @@ func pidAlive(pid int) bool {
 }
 
 // isOnitProcess guards against pid reuse: only kill if the process's image
-// name looks like ours.
+// name is ours.
 func isOnitProcess(pid int) bool {
 	out, err := exec.Command("tasklist", "/FI", "PID eq "+strconv.Itoa(pid), "/FO", "CSV", "/NH").Output()
 	if err != nil {
 		return false
 	}
-	return strings.Contains(strings.ToLower(string(out)), "onit")
+	name, _, _ := strings.Cut(strings.TrimPrefix(string(out), "\""), "\"")
+	return isOnitImage(name)
 }
 
 // onitPids lists every running onIT.exe by exact image name (onitctl.exe

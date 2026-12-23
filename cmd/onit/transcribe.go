@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -47,7 +48,10 @@ func loadWhisperConfig(path string) whisperConfig {
 func saveWhisperConfig(path string, c whisperConfig) error {
 	all := map[string]json.RawMessage{}
 	if b, err := os.ReadFile(path); err == nil {
-		json.Unmarshal(b, &all)
+		// refuse rather than overwrite: the other keys are meetnote's
+		if err := json.Unmarshal(b, &all); err != nil {
+			return fmt.Errorf("%s is not valid JSON, not overwriting it: %w", path, err)
+		}
 	}
 	w, err := json.Marshal(c)
 	if err != nil {

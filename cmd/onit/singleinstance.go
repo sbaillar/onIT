@@ -12,6 +12,14 @@ func pidFilePath() string {
 	return filepath.Join(cfg, "onIT", "onit.pid")
 }
 
+// isOnitImage reports whether an executable path or image name is exactly the
+// GUI app: "onit" in the packaged bundle, "onIT" in dev builds, "onIT.exe" on
+// Windows. A substring match isn't enough: "MonitorControl" contains "onit".
+func isOnitImage(name string) bool {
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(name)))
+	return strings.TrimSuffix(base, ".exe") == "onit"
+}
+
 // takeoverInstance stops a previously running onIT (if the recorded pid is
 // alive and passes isOnit) and records our own pid. Returns the pid that was
 // stopped, or 0 if there was nothing to stop.
