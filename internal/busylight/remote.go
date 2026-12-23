@@ -2,6 +2,7 @@ package busylight
 
 import (
 	"crypto/subtle"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -131,21 +132,39 @@ func (a *Agent) ListenRemote(addr string) (*RemoteServer, error) {
 	}
 	// bounded: this listens on the network, and an idle or trickling client
 	// would otherwise hold a connection open forever
+	cert, err := relayCert(token)
+	if err != nil {
+		ln.Close()
+		return nil, err
+	}
 	srv := &http.Server{
+		TLSConfig: &tls.Config{
+			Certificates: []tls.Certificate{cert},
+			MinVersion:   tls.VersionTLS13,
+		},
 		Handler:        a.RemoteHandler(token),
 		ReadTimeout:    10 * time.Second,
 		WriteTimeout:   10 * time.Second,
 		IdleTimeout:    60 * time.Second,
 		MaxHeaderBytes: 8 << 10,
 	}
-	go srv.Serve(ln)
+	go srv.ServeTLS(ln, "", "")
 	return &RemoteServer{ln: ln, srv: srv, token: token}, nil
 }
 
 // PushState sends one presence state to a remote onIT at target
-// (e.g. "http://hammer-mini:8125"). Plain HTTP: the payload is a one-word
-// presence state on a trusted network; the token only gates writes.
+// (e.g. "https://hammer-mini:8125"). Always TLS: the receiver must prove it
+// holds the same token before the token or the state is sent. An http://
+// target from an older setup is upgraded rather than honoured.
 func PushState(target, token, state string) error {
+	if rest, ok := strings.CutPrefix(target, "http://"); ok {
+		target = "https://" + rest
+	}
+	client, err := relayClient(token)
+	if err != nil {
+		return err
+	}
+	defer client.CloseIdleConnections()
 	req, err := http.NewRequest(http.MethodPost,
 		strings.TrimSuffix(target, "/")+"/presence", strings.NewReader(state))
 	if err != nil {
@@ -153,7 +172,7 @@ func PushState(target, token, state string) error {
 	}
 	req.Header.Set("Content-Type", "text/plain")
 	req.Header.Set(tokenHeader, token)
-	resp, err := httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}

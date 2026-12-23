@@ -115,7 +115,7 @@ func main() {
 	login := flag.Bool("login", false, "sign in to Microsoft Graph in the browser and exit")
 	client := flag.String("client", "", "app registration client ID (default: built-in shared registration)")
 	tenant := flag.String("tenant", "", "Entra tenant ID (default: organizations)")
-	forward := flag.String("forward", "", "push presence to a remote onIT instead of driving a local light (e.g. http://hammer-mini:8125; plain HTTP - trusted networks only)")
+	forward := flag.String("forward", "", "push presence to a remote onIT instead of driving a local light (e.g. https://hammer-mini:8125; encrypted, and the receiver must hold the same token)")
 	token := flag.String("token", "", "shared token for -forward (shown when the receiver enables remote presence)")
 	listen := flag.String("listen", "", "also accept remote presence pushes on this address (e.g. :8125)")
 	mic := flag.Bool("mic", true, "a live microphone escalates available to in-a-call")
@@ -149,7 +149,7 @@ func main() {
 		if err := g.WaitForBrowserLogin(bl); err != nil {
 			log.Fatal(err)
 		}
-		fmt.Println("Signed in. Run onitctl -forward http://<onit-host>:8125 to relay presence.")
+		fmt.Println("Signed in. Run onitctl -forward https://<onit-host>:8125 to relay presence.")
 
 	case *forward != "":
 		if *token == "" {

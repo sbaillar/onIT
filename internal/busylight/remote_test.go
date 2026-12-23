@@ -1,6 +1,8 @@
 package busylight
 
 import (
+	"crypto/tls"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -9,7 +11,7 @@ import (
 
 func TestRemoteHandlerAcceptsStateAndRejectsJunk(t *testing.T) {
 	a := NewAgent()
-	srv := httptest.NewServer(a.RemoteHandler("sekrit"))
+	srv := relayTestServer(t, a, "sekrit")
 	defer srv.Close()
 
 	if err := PushState(srv.URL, "sekrit", "meeting"); err != nil {
@@ -40,7 +42,7 @@ func TestRemoteHandlerAcceptsStateAndRejectsJunk(t *testing.T) {
 
 func TestRemoteHandlerRequiresToken(t *testing.T) {
 	a := NewAgent()
-	srv := httptest.NewServer(a.RemoteHandler("sekrit"))
+	srv := relayTestServer(t, a, "sekrit")
 	defer srv.Close()
 
 	// wrong and missing tokens are rejected without touching state
@@ -70,7 +72,7 @@ func TestRemoteSessionFollowsPushesThenGoesStale(t *testing.T) {
 	defer func() { remoteStale, remoteTick = oldStale, oldTick }()
 
 	a := NewAgent()
-	srv := httptest.NewServer(a.RemoteHandler("sekrit"))
+	srv := relayTestServer(t, a, "sekrit")
 	defer srv.Close()
 	if err := PushState(srv.URL, "sekrit", "sharing"); err != nil {
 		t.Fatal(err)
@@ -115,7 +117,7 @@ func TestListenRemote(t *testing.T) {
 	if rs.Token() == "" {
 		t.Fatal("ListenRemote generated no token")
 	}
-	if err := PushState("http://"+rs.Addr(), rs.Token(), "available"); err != nil {
+	if err := PushState("https://"+rs.Addr(), rs.Token(), "available"); err != nil {
 		t.Fatal(err)
 	}
 	a.mu.Lock()
@@ -138,5 +140,50 @@ func TestListenRemote(t *testing.T) {
 	rs.Close()
 	if err := PushState("http://"+rs.Addr(), rs.Token(), "off"); err == nil {
 		t.Error("PushState succeeded after Close")
+	}
+}
+
+func relayTestServer(t *testing.T, a *Agent, token string) *httptest.Server {
+	t.Helper()
+	cert, err := relayCert(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(a.RemoteHandler(token))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+	srv.StartTLS()
+	srv.Client().Transport.(*http.Transport).TLSClientConfig.InsecureSkipVerify = true
+	return srv
+}
+
+// Someone answering in the receiver's place must never be sent the token.
+func TestPushStateWithholdsTokenFromImpostor(t *testing.T) {
+	reached := false
+	h := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true })
+	tlsSrv := httptest.NewTLSServer(h)
+	defer tlsSrv.Close()
+	plain := httptest.NewServer(h)
+	defer plain.Close()
+	for _, target := range []string{tlsSrv.URL, plain.URL} {
+		if err := PushState(target, "sekrit", "meeting"); err == nil {
+			t.Errorf("PushState(%s) to an impostor succeeded", target)
+		}
+	}
+	if reached {
+		t.Error("a request reached a server that doesn't hold the token")
+	}
+}
+
+// Launch scripts written for the plain-HTTP relay keep working, encrypted.
+func TestPushStateUpgradesHTTP(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	a := NewAgent()
+	rs, err := a.ListenRemote("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rs.Close()
+	if err := PushState("http://"+rs.Addr(), rs.Token(), "meeting"); err != nil {
+		t.Fatal(err)
 	}
 }
