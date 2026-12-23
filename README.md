@@ -197,7 +197,7 @@ every release needs the `.sig` files as well as the downloads:
 
 ```bash
 make pkg windows-gui sign   # writes dist/onIT-<version>-*.sig
-gh release create v<version> dist/onIT-<version>-*
+gh release create v<version> dist/onIT-<version>-{macos-arm64.pkg,windows-amd64.zip}{,.sig}
 ```
 
 The private key is `~/.config/onit/release.key` (or `$ONIT_RELEASE_KEY`); its
