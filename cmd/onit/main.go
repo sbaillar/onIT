@@ -538,6 +538,13 @@ func main() {
 	openURL := func(raw string) error { return openAuth(a, raw) }
 	agent.SetOnSignInRequired(func(reason string) {
 		log.Printf("graph sign-in required (%s); trying a silent sign-in", reason)
+		// The policy usually expires overnight. Behind a locked screen the
+		// sheet can't show and the one attempt is wasted, while just after an
+		// unlock the device's own sign-in is at its freshest.
+		needed := func() bool { return agent.Graph.SignInReason() != "" }
+		if !waitForUnlock(screenLocked, needed, 5*time.Second, 10*time.Second) {
+			return
+		}
 		err := agent.Graph.SilentReauth(openURL)
 		closeAuth()
 		if err != nil {

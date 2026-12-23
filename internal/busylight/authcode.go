@@ -131,7 +131,7 @@ func (g *Graph) WaitForBrowserLogin(bl *BrowserLogin) error {
 	if res.err != nil {
 		return res.err
 	}
-	resp, err := http.PostForm(loginBase+"/"+bl.tenant+"/oauth2/v2.0/token", url.Values{
+	resp, err := httpClient.PostForm(loginBase+"/"+bl.tenant+"/oauth2/v2.0/token", url.Values{
 		"grant_type":    {"authorization_code"},
 		"client_id":     {bl.clientID},
 		"code":          {res.code},
