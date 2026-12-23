@@ -12,6 +12,11 @@ SIGN_ID := $(shell security find-identity -v -p codesigning 2>/dev/null | \
 APPLDFLAGS := -trimpath -ldflags "-s -w -X main.appVersion=$(VERSION)"
 
 ESPTOOL_VERSION := v5.3.1
+# sha256 of the release archives: esptool ships inside the app and runs on the
+# user's machine, so what gets bundled must be what was reviewed. Update both
+# together with ESPTOOL_VERSION.
+ESPTOOL_SHA_MAC := f63f7203d88cfe4c17aea34d6cf82769458ce204e49a05816c6384c2d299e6ca
+ESPTOOL_SHA_WIN := 2b4a73c45db27426685896f64ce3e557f63a64f43cc100cb65c0cc3486af96d3
 ESPTOOL := build/tools/esptool
 ESPTOOL_WIN := build/tools/esptool.exe
 # AMOLED board: 16MB flash + sketch-local partitions.csv. The app fits the
@@ -79,8 +84,10 @@ firmware:
 # pinned standalone esptool, bundled into the .app for in-app flashing
 $(ESPTOOL):
 	mkdir -p build/tools
-	curl -sL https://github.com/espressif/esptool/releases/download/$(ESPTOOL_VERSION)/esptool-$(ESPTOOL_VERSION)-macos-arm64.tar.gz \
-		| tar -xz -C build/tools
+	curl -fsSL -o build/tools/esptool-mac.tar.gz \
+		https://github.com/espressif/esptool/releases/download/$(ESPTOOL_VERSION)/esptool-$(ESPTOOL_VERSION)-macos-arm64.tar.gz
+	echo "$(ESPTOOL_SHA_MAC)  build/tools/esptool-mac.tar.gz" | shasum -a 256 -c -
+	tar -xzf build/tools/esptool-mac.tar.gz -C build/tools
 	find build/tools -name esptool -type f -perm +111 -not -path "$(ESPTOOL)" \
 		-exec cp {} $(ESPTOOL) \;
 	chmod +x $(ESPTOOL)
@@ -155,8 +162,9 @@ windows:
 
 $(ESPTOOL_WIN):
 	mkdir -p build/tools
-	curl -sL -o build/tools/esptool-win.zip \
+	curl -fsSL -o build/tools/esptool-win.zip \
 		https://github.com/espressif/esptool/releases/download/$(ESPTOOL_VERSION)/esptool-$(ESPTOOL_VERSION)-windows-amd64.zip
+	echo "$(ESPTOOL_SHA_WIN)  build/tools/esptool-win.zip" | shasum -a 256 -c -
 	unzip -o -q build/tools/esptool-win.zip -d build/tools/esptool-win
 	find build/tools/esptool-win -name esptool.exe -exec cp {} $(ESPTOOL_WIN) \;
 

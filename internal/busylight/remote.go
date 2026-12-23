@@ -129,7 +129,15 @@ func (a *Agent) ListenRemote(addr string) (*RemoteServer, error) {
 	if err != nil {
 		return nil, err
 	}
-	srv := &http.Server{Handler: a.RemoteHandler(token)}
+	// bounded: this listens on the network, and an idle or trickling client
+	// would otherwise hold a connection open forever
+	srv := &http.Server{
+		Handler:        a.RemoteHandler(token),
+		ReadTimeout:    10 * time.Second,
+		WriteTimeout:   10 * time.Second,
+		IdleTimeout:    60 * time.Second,
+		MaxHeaderBytes: 8 << 10,
+	}
 	go srv.Serve(ln)
 	return &RemoteServer{ln: ln, srv: srv, token: token}, nil
 }
@@ -145,7 +153,7 @@ func PushState(target, token, state string) error {
 	}
 	req.Header.Set("Content-Type", "text/plain")
 	req.Header.Set(tokenHeader, token)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return err
 	}

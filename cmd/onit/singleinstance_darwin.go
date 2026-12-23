@@ -23,19 +23,20 @@ func pidAlive(pid int) bool {
 }
 
 // isOnitProcess guards against pid reuse: only kill if the process's binary
-// name looks like ours.
+// is ours.
 func isOnitProcess(pid int) bool {
 	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "comm=").Output()
 	if err != nil {
 		return false
 	}
-	return strings.Contains(strings.ToLower(strings.TrimSpace(string(out))), "onit")
+	return isOnitImage(string(out))
 }
 
 // onitPids lists every running onIT GUI process by exact image name
-// (-x, so the headless onitctl is never matched).
+// (-x, so the headless onitctl is never matched; -i because the packaged
+// executable is "onit" while dev builds are "onIT").
 func onitPids() []int {
-	out, err := exec.Command("pgrep", "-x", "onIT").Output()
+	out, err := exec.Command("pgrep", "-ix", "onIT").Output()
 	if err != nil {
 		return nil
 	}

@@ -2,13 +2,15 @@ module onit
 
 go 1.26.5
 
+toolchain go1.27.5
+
 require (
 	fyne.io/fyne/v2 v2.8.0
 	github.com/forPelevin/gomoji v1.4.1
 	github.com/gorilla/websocket v1.5.3
 	go.bug.st/serial v1.8.0
-	golang.org/x/image v0.44.0
-	golang.org/x/sys v0.47.0
+	golang.org/x/image v0.49.0
+	golang.org/x/sys v0.51.0
 	tinygo.org/x/bluetooth v0.15.0
 )
 
@@ -53,7 +55,7 @@ require (
 	github.com/tinygo-org/pio v0.3.0 // indirect
 	github.com/yuin/goldmark v1.8.2 // indirect
 	golang.org/x/exp v0.0.0-20241204233417-43b7b7cde48d // indirect
-	golang.org/x/net v0.35.0 // indirect
-	golang.org/x/text v0.40.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )

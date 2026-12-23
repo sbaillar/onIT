@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/dialog"
@@ -36,7 +37,8 @@ type release struct {
 }
 
 func getJSON(url string, v any) error {
-	resp, err := http.Get(url)
+	client := http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Get(url)
 	if err != nil {
 		return err
 	}
@@ -88,7 +90,8 @@ func assetFor(ver string) string {
 
 func download(tag, name string) (string, error) {
 	url := fmt.Sprintf("https://github.com/sbaillar/onIT/releases/download/%s/%s", tag, name)
-	resp, err := http.Get(url)
+	client := http.Client{Timeout: 15 * time.Minute} // ~70MB
+	resp, err := client.Get(url)
 	if err != nil {
 		return "", err
 	}
